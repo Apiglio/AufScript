@@ -5,6 +5,7 @@ UNIT Apiglio_Useful;
 {$M+}
 {$TypedAddress off}
 {$inline on}
+{$modeswitch advancedrecords}
 
 {$if defined(WINDOWS)}
   {$define MsgTimerMode}
@@ -305,16 +306,25 @@ type
 
   {TAufScript}
   PAufScript = ^TAufScript;
+  TAufScriptLines = class;
+
   TAufScriptLineMeta = record
     func_pointer:pFuncAuf;
     time_consuming:Double;
     line_status:Integer;
+    script_lines:TAufScriptLines;
+  public
+    procedure BeginTimeConsuming;
+    procedure EndTimeConsuming;
   end;
   PAufScriptLineMeta = ^TAufScriptLineMeta;
 
   TAufScriptLines = class(TStringList)
   private
     FLabelMap:TStringlist;
+    FCurrentMeta:PAufScriptLineMeta;
+    FLeakingTimeConsuming:Double;
+    FLastTimePoint:TDateTime;
   private
     procedure RefreshLinesStatus;
     procedure ReleaseLinesStatus;
@@ -330,6 +340,7 @@ type
     function AddLabel(LabelName:string; Address:pRam):boolean; //如果已有label，返回false
     function FindLabel(LabelName:string; out Address:pRam):boolean;
     property TimeConsumings[index:Integer]:Double read GetTimeConsuming write SetTimeConsuming;
+    property LeakingTimeConsuming:Double read FLeakingTimeConsuming;
     property LineStatuses[index:Integer]:Integer read GetLineStatus write SetLineStatus;
     property FuncPointers[index:Integer]:pFuncAuf read GetFuncPointer write SetFuncPointer;
   public
@@ -411,8 +422,6 @@ type
           line:dword;           //当前行数，在读指令阶段是当前指令，指令结束阶段就是下一个要读的行
           script:TAufScriptLines;
           scriptname:string;
-          time_consuming:array of Double;
-          line_status:array of Integer;
         end;
         stack_ptr:integer;         //PSW.stack[stack_ptr].line就是next_line,就是属性中的CurrentLine
 
@@ -1047,6 +1056,7 @@ begin
     AufScpt.writeln(FloatToStrF(AufScpt.ScriptLines.TimeConsumings[line_idx]*1e6,ffFixed,9,9)+#9+stmp);
     inc(line_idx);
   end;
+  AufScpt.writeln(FloatToStrF(AufScpt.ScriptLines.LeakingTimeConsuming*1e6,ffFixed,9,9)+#9+'(leaking)');
 end;
 procedure line_statuses_log(Sender:TObject);
 var AufScpt:TAufScript;
@@ -4577,6 +4587,31 @@ begin
 end;
 
 
+{ TAufScriptLineMeta }
+
+procedure TAufScriptLineMeta.BeginTimeConsuming;
+var t2:TDateTime;
+    lines:TAufScriptLines;
+begin
+  lines:=script_lines;
+  if lines.FCurrentMeta<>nil then raise Exception.Create('Last AufsLineMeta does not quit time consuming');
+  t2:=Now;
+  lines.FLeakingTimeConsuming:=lines.FLeakingTimeConsuming+t2-lines.FLastTimePoint;
+  lines.FLastTimePoint:=t2;
+  lines.FCurrentMeta:=@Self;
+end;
+
+procedure TAufScriptLineMeta.EndTimeConsuming;
+var t2:TDateTime;
+    lines:TAufScriptLines;
+begin
+  lines:=script_lines;
+  if lines.FCurrentMeta=nil then raise Exception.Create('No AufsLineMeta is under time consuming');
+  t2:=Now;
+  time_consuming:=time_consuming+t2-lines.FLastTimePoint;
+  lines.FLastTimePoint:=t2;
+  lines.FCurrentMeta:=nil;
+end;
 
 { TAufScriptLines }
 
@@ -4585,14 +4620,18 @@ var idx:integer;
     pMeta:PAufScriptLineMeta;
 begin
   for idx:=Count-1 downto 0 do begin
-    pMeta:=GetMem(sizeof(PAufScriptLineMeta));
+    pMeta:=GetMem(sizeof(TAufScriptLineMeta));
     with pMeta^ do begin
       func_pointer:=nil;
       time_consuming:=0;
       line_status:=0;
+      script_lines:=Self;
     end;
     Objects[idx]:=TObject(pMeta);
   end;
+  FLeakingTimeConsuming:=0;
+  FLastTimePoint:=Now;
+  FCurrentMeta:=nil;
 end;
 
 procedure TAufScriptLines.ReleaseLinesStatus;
@@ -4652,6 +4691,7 @@ begin
     func_pointer:=nil;
     time_consuming:=0;
     line_status:=0;
+    script_lines:=Self;
   end;
   Objects[idx]:=TObject(pMeta);
 end;
@@ -4683,6 +4723,7 @@ begin
   inherited Create;
   FLabelMap:=TStringList.Create;
   FLabelMap.Sorted:=true;
+  FCurrentMeta:=nil;
 end;
 
 destructor TAufScriptLines.Destroy;
@@ -6011,8 +6052,6 @@ end;
 procedure TAufScript.RunNext;//代码执行的循环体
 var cmd:string;
     AAuf:TAuf;
-    t0,t1:TDateTime;
-    tc:double;
     pScriptLineMeta:PAufScriptLineMeta;
   procedure DoRunClose;
   begin
@@ -6058,11 +6097,9 @@ begin
       begin
         Self.line_transfer;//转化为标准形态
         pScriptLineMeta:=PAufScriptLineMeta(ScriptLines.Objects[currentline]);
-        t0:=Now();
+        pScriptLineMeta^.BeginTimeConsuming;
         Self.run_func(AAuf.args[0]);
-        t1:=Now();
-        tc:=pScriptLineMeta^.time_consuming;
-        pScriptLineMeta^.time_consuming:=tc+double(t1)-double(t0);
+        pScriptLineMeta^.EndTimeConsuming;
         pScriptLineMeta^.line_status:=pScriptLineMeta^.line_status+1;
       end;
     end;
