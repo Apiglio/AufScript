@@ -4638,6 +4638,7 @@ procedure TAufScriptLines.ReleaseLinesStatus;
 var idx:integer;
     pMeta:PAufScriptLineMeta;
 begin
+  if Count<1 then exit;
   for idx:=Count-1 downto 0 do begin
     pMeta:=PAufScriptLineMeta(Objects[idx]);
     FreeMemAndNil(pMeta);
@@ -5654,7 +5655,7 @@ begin
   if Self.PSW.run_parameter.error_raise then begin
     {$ifdef MsgTimerMode}DoEventMid;{$else}TAufScriptThread.Synchronize(AufThread,@DoEventMid);{$endif}
     {$ifdef MsgTimerMode}DoEventRaise;{$else}TAufScriptThread.Synchronize(AufThread,@DoEventRaise);{$endif}
-    Self.Stop;
+    if Time.Synthesis_Mode=SynMoTimer then Stop;
   end;
 end;
 procedure TAufScript.ClearScreen;
@@ -6252,17 +6253,17 @@ end;
 
 function TEnvVariantList.Update(name:string; data:TAufRamVar):boolean;
 var idx:integer;
-    stored:TAufRamVar;
+    stored:PAufRamVar;
 begin
   result:=false;
   if not FList.Find(lowercase(name), idx) then exit;
-  stored:=PAufRamVar(FList.Objects[idx])^;
-  if data.size<>stored.size then begin
-    if stored.size>0 then FreeMem(stored.Head, stored.size);
-    if data.size>0 then GetMem(stored.Head, data.size);
-    stored.size:=data.size;
+  stored:=PAufRamVar(FList.Objects[idx]);
+  if data.size<>stored^.size then begin
+    if stored^.size>0 then FreeMem(stored^.Head, stored^.size);
+    if data.size>0 then GetMem(stored^.Head, data.size);
+    stored^.size:=data.size;
   end else begin
-    move(data.Head, stored.Head, data.size);
+    move(data.Head, stored^.Head, data.size);
   end;
   result:=true;
 end;
@@ -6288,11 +6289,11 @@ end;
 
 destructor TEnvVariantList.Destroy;
 var idx:integer;
-    data:TAufRamVar;
+    data:PAufRamVar;
 begin
   for idx:=FList.Count-1 downto 0 do begin
-    data:=PAufRamVar(FList.Objects[idx])^;
-    with data do if size>0 then FreeMem(Head, size);
+    data:=PAufRamVar(FList.Objects[idx]);
+    with data^ do if size>0 then FreeMem(Head, size);
     FreeMemAndNil(data);
   end;
   FList.Free;
@@ -6326,7 +6327,7 @@ var tmp:TAufRamVar;
 begin
   dat:=data;
   tmp.size:=length(data);
-  tmp.Head:=@dat[1];
+  if tmp.size>0 then tmp.Head:=@dat[1] else tmp.Head:=nil;
   tmp.VarType:=ARV_Char;
   result:=Add(name, tmp);
 end;
@@ -6369,7 +6370,7 @@ begin
   result:=false;
   dat:=data;
   tmp.size:=length(data);
-  tmp.Head:=@dat[1];
+  if tmp.size>0 then tmp.Head:=@dat[1] else tmp.Head:=nil;
   tmp.VarType:=ARV_Char;
   if (FOnChanging<>nil) and (not FUpdating) then begin
     if not FOnChanging(FAufScript, LowerCase(name), tmp) then exit;
@@ -7353,7 +7354,7 @@ begin
   {$ifdef MsgTimerMode}
   Application.ProcessMessages;
   {$endif}
-  Sender.Stop;
+  if Sender.Time.Synthesis_Mode=SynMoTimer then Sender.Stop;
   inherited Create(msg);
 end;
 
